@@ -1,33 +1,36 @@
 # SensorHub Library
 
 ## Overview
-**SensorHub** is a core communication and data processing hub for I2C and I2S sensors. It wraps the access patterns that sensor drivers need, so a driver can be written without touching `Wire` directly: register reads and writes, big and little-endian values, bit-field updates, 16-bit register addresses, command style sensors, CRC checks, bus scanning and I2C multiplexers. On ESP32 chips it can also read I2S microphones.
+**SensorHub** is a communication and data processing hub for sensors. It wraps the access patterns that sensor drivers need, so a driver can be written without touching `Wire`, `SPI` or pin timing directly, and it adds the processing that usually follows a reading: filtering, calibration, thresholds and statistics.
 
-## Features
-- **I2C**
-  - Single and multi-byte register reads and writes.
-  - Big-endian and little-endian values of any bit width.
-  - Bit-field helpers: set, clear, update, read and wait for bits.
-  - 8-bit and 16-bit register addresses, and raw access for sensors without registers.
-  - 16-bit command sensors (Sensirion style) with a delay before the response.
-  - Any `TwoWire` bus (`Wire`, `Wire1`, ...), custom pins on ESP32 and ESP8266, clock and timeout settings.
-  - Error codes, automatic retries and a choice of repeated START or STOP between write and read.
-  - Bus scanner, connectivity check and TCA9548A multiplexer support.
-- **Helpers**
-  - Sign extension for 12, 14, 20-bit and other two's complement values.
-  - CRC-8 and CRC-16.
-- **I2S (ESP32 chips with an I2S peripheral)**
-  - Master receive mode for I2S microphones such as the INMP441.
-  - Left, right or stereo, 16 or 32-bit samples, configurable sampling rate and port.
-  - Raw bytes, samples, or a ready-made RMS and peak level.
+The library is built for small microcontrollers:
+- **No heap.** Nothing is allocated dynamically, buffer sizes are fixed at compile time.
+- **Pay for what you use.** Each bus is a separate header and the processing classes are header-only templates, so unused parts are not linked.
+- **Integer paths.** Sampling, filters and readings have integer versions, floating point is only used where a sketch asks for it.
+- **Non-blocking options.** Slow sensors can be started and polled instead of waiting in `delay()`.
+
+## Modules
+| Header | Class | What it does |
+| --- | --- | --- |
+| `SensorHub.h` | `SensorHub` | I2C registers, bit fields, commands, scan, multiplexer. I2S microphones on ESP32. |
+| `SensorHubSPI.h` | `SensorHubSPI` | SPI sensors with the same register calls as I2C. |
+| `SensorHubBus.h` | `SensorBus` | The interface both share, for drivers that work over either bus. |
+| `SensorHubOneWire.h` | `SensorHubOneWire` | 1-Wire bus, device search, DS18B20. |
+| `SensorHubUART.h` | `SensorHubUART` | Framed serial sensors and text lines, with checksums. |
+| `SensorHubAnalog.h` | `SensorHubAnalog` | Averaging, median, oversampling, voltage, resistance, thermistors. |
+| `SensorHubPulse.h` | `SensorHubPulse` | Pulse counting, frequency, PWM input, data-ready pins. |
+| `SensorHubPWM.h` | `SensorHubPWM` | PWM output. |
+| `SensorHubDHT.h` | `SensorHubDHT` | DHT11 and DHT22. |
+| `SensorHubProcessing.h` | `SH...` classes | Filters, calibration, thresholds, statistics, unit conversion. |
+| `SensorHubUtil.h` | `SHTimer`, `SensorHubPower` | Non-blocking waits and switched sensor power. |
 
 ## Compatibility
-| Board | I2C | I2S |
-| --- | --- | --- |
-| ESP32, ESP32-S2, ESP32-S3, ESP32-C3, ESP32-C6, ESP32-H2 | Yes | Yes |
-| ESP8266 | Yes | No |
-| Arduino AVR boards (Uno, Mega, Nano) | Yes | No |
-| Arduino Due and other boards with a `Wire` library | Yes | No |
+| Board | I2C, SPI, 1-Wire, UART, analog, pulse, DHT, processing | PWM output | I2S |
+| --- | --- | --- | --- |
+| ESP32, ESP32-S2, ESP32-S3, ESP32-C3, ESP32-C6, ESP32-H2 | Yes | Frequency and resolution selectable | Yes |
+| ESP8266 | Yes | Frequency and resolution shared by all pins | No |
+| Arduino AVR boards (Uno, Mega, Nano) | Yes | 8-bit, fixed frequency | No |
+| Arduino Due and other boards | Yes | 8-bit, fixed frequency | No |
 
 On arduino-esp32 3.x the current ESP-IDF I2S driver is used. On arduino-esp32 2.x the legacy driver is used.
 
@@ -167,14 +170,229 @@ void loop() {
 ```
 Guard I2S code with `#if SENSORHUB_HAS_I2S` if the sketch must also build for boards without I2S.
 
+### 10. SPI Sensors
+```cpp
+#include <SensorHubSPI.h>
+
+SensorHubSPI sensor(10, 1000000, SPI_MODE0);  // Chip select pin, clock, mode
+
+sensor.begin();
+uint8_t id;
+sensor.read8(0xD0, &id);
+sensor.update_bits(0xF4, 0x03, 0x01);
+```
+The register address byte marks a read by setting bit 7, which suits most sensors. Others can be configured:
+```cpp
+sensor.set_rw_flags(0x00, 0x80);        // MAX31865: bit 7 set means write
+sensor.set_rw_flags(0xC0, 0x40, 0x3F);  // LIS3DH: bit 6 enables multi-byte access
+sensor.read_raw(data, 4);               // MAX31855: no register address at all
+```
+
+### 11. One Driver for I2C and SPI
+`SensorHub` and `SensorHubSPI` both implement `SensorBus`. A driver that takes a `SensorBus` reference works over either bus:
+```cpp
+bool readChipId(SensorBus &bus, uint8_t *id) {
+    return bus.read8(0xD0, id);
+}
+
+SensorHub i2cSensor(0x76);
+SensorHubSPI spiSensor(10);
+
+readChipId(i2cSensor, &id);
+readChipId(spiSensor, &id);
+```
+The shared calls are `read8`, `read_reg`, `read_value`, `write8`, `write16`, `write_reg`, `set_bits`, `clear_bits`, `update_bits`, `read_bits`, `wait_for_bits` and `last_error`.
+
+### 12. Debug Logging
+```cpp
+sensor.set_debug(&Serial);   // Prints every transaction, nullptr turns it off
+```
+Output looks like `W F4 : 01` and `R D0 : 60`, with `E` and the error code added on failure. Define `SENSORHUB_NO_DEBUG` in the build flags to remove the logging code completely.
+
+### 13. 1-Wire and DS18B20
+```cpp
+#include <SensorHubOneWire.h>
+#include <SensorHubUtil.h>
+
+SensorHubOneWire bus(4);     // Data pin, with a 4.7k pull-up to VCC
+SHTimer conversion;
+uint8_t rom[8];
+
+void setup() {
+    bus.begin();
+    bus.search(rom);         // Call again for the next device
+}
+
+void loop() {
+    if (!conversion.running() && bus.ds18b20_start()) conversion.start(750);
+
+    int16_t raw;
+    if (conversion.ready() && bus.ds18b20_read(rom, &raw)) {
+        float celsius = SensorHubOneWire::ds18b20_celsius(raw);
+    }
+}
+```
+The conversion runs in the background, the loop is never blocked. `raw` is in 1/16 degree, so integer-only sketches can use it directly. Parasite powered sensors are not supported.
+
+### 14. Framed UART Sensors
+```cpp
+#include <SensorHubUART.h>
+
+SensorHubUART sensor(Serial1);           // Call Serial1.begin(9600) yourself
+const uint8_t HEADER[2] = {0x42, 0x4D};
+uint8_t frame[32];
+
+void loop() {
+    if (sensor.poll_frame(HEADER, 2, frame, 32)) {     // Non-blocking
+        bool valid = SensorHubUART::sum16(frame, 30) == (((uint16_t)frame[30] << 8) | frame[31]);
+    }
+}
+```
+`poll_frame()` finds the header in the byte stream and resynchronises after noise. `request()` sends a command and waits for the reply, `poll_line()` collects text lines such as NMEA sentences, and `nmea_valid()` checks their checksum. Use one object for either frames or lines, not both at once.
+
+### 15. Analog Sensors
+```cpp
+#include <SensorHubAnalog.h>
+
+SensorHubAnalog sensor(A0);               // Board defaults, or (pin, vref, bits)
+
+uint16_t raw = sensor.read_average(16);   // Integer average
+uint16_t clean = sensor.read_median(5);   // Spike rejection
+uint16_t fine = sensor.read_oversampled(2); // 2 extra bits from 16 samples
+float volts = sensor.read_voltage(8);
+
+float ohms = sensor.read_resistance(10000.0f);  // Sensor in a divider with 10k
+float celsius = SensorHubAnalog::thermistor_celsius(ohms, 10000.0f, 3950.0f);
+```
+
+### 16. Pulses, Frequency and PWM Input
+```cpp
+#include <SensorHubPulse.h>
+
+SensorHubPulse flow(2);                   // An interrupt capable pin
+
+flow.begin(RISING, INPUT_PULLUP);
+flow.set_debounce(2000);                  // Ignore bounce shorter than 2 ms
+
+uint32_t pulses = flow.count();
+float hz = flow.frequency();              // From the last period, 0 when stopped
+float average = flow.rate();              // Pulses per second since the last call
+```
+For sensors that encode a value as PWM:
+```cpp
+SensorHubPulse pwm(3);
+pwm.begin_pwm();
+
+float duty = pwm.duty();                  // 0.0 to 1.0
+uint32_t high = pwm.high_us();
+uint32_t period = pwm.period_us();
+```
+The interrupt handler only stores timestamps, all maths runs when the sketch asks. `SensorHubPulse::measure_pwm()` measures one cycle on any pin without interrupts. On boards other than ESP32 and ESP8266 up to four pulse objects can be active, raise `SENSORHUB_MAX_INTERRUPTS` (maximum 8) for more.
+
+### 17. Data-Ready Pins
+```cpp
+SensorHubInterrupt dataReady(2);          // Same class as SensorHubPulse
+
+dataReady.begin(FALLING);
+
+void loop() {
+    if (dataReady.triggered()) {
+        // The sensor has new data, read it now
+    }
+}
+```
+
+### 18. PWM Output
+```cpp
+#include <SensorHubPWM.h>
+
+SensorHubPWM heater(9);
+
+heater.begin(1000, 8);        // 1 kHz, 8-bit, where the board supports it
+heater.write_permille(250);   // 25.0 %, integer maths only
+heater.write_duty(0.25f);     // The same as a fraction
+heater.stop();
+```
+
+### 19. DHT11 and DHT22
+```cpp
+#include <SensorHubDHT.h>
+
+SensorHubDHT dht(4, SH_DHT22);
+
+dht.begin();
+if (dht.read()) {
+    int16_t tenths = dht.temperature_x10();   // 234 means 23.4 C, no float needed
+    float celsius = dht.temperature();
+    float humidity = dht.humidity();
+}
+```
+`read()` returns the previous result if it is called again within the sensor's minimum interval. Interrupts are off for about 5 ms while the bits are read.
+
+### 20. Processing
+```cpp
+#include <SensorHubProcessing.h>
+
+SHMovingAverage<uint16_t, 8> average;     // Mean of the last 8 samples
+SHMedian<uint16_t, 5> median;             // Middle of the last 5
+SHLowPass lowPass(0.1f);                  // Float exponential filter
+SHLowPassInt<3> lowPassInt;               // Integer version, factor 1/8
+
+uint16_t smooth = average.add(median.add(raw));
+```
+Calibration and scaling:
+```cpp
+SHLinear calibration(0.01f, -40.0f);                 // value = raw * scale + offset
+calibration.set_two_point(100, 0.0f, 900, 50.0f);    // Or from two known points
+float value = calibration.apply(raw);
+
+float distance = sh_interpolate(tableVolts, tableCm, 5, volts);  // Lookup table
+float percent = sh_map(raw, 200, 800, 0, 100);
+```
+Thresholds, change detection and statistics:
+```cpp
+SHHysteresis<float> fan(28.0f, 30.0f);    // On at 30, off at 28
+if (fan.update(celsius)) { /* fan on */ }
+
+SHChange<float> report(0.5f);             // True only when the value moved by 0.5
+if (report.update(celsius)) { /* send it */ }
+
+SHStats stats;
+stats.add(celsius);                       // minimum(), maximum(), mean(), stddev()
+```
+Unit conversion lives in the `SHUnits` namespace: `celsius_to_fahrenheit`, `altitude_m`, `sea_level_hpa`, `dew_point_c`, `hpa_to_inhg`, `ms_to_kmh`, `g_to_ms2` and others.
+
+### 21. Non-Blocking Waits and Sensor Power
+```cpp
+#include <SensorHubUtil.h>
+
+SHTimer timer;
+timer.start(750);                 // Start a wait
+if (timer.ready()) { }            // True once when it has passed
+if (timer.every(1000)) { }        // True once per second
+
+SensorHubPower power(5, 2000);    // Supply on pin 5, 2 s warm-up
+power.begin();
+power.on();
+if (power.ready()) { /* read the sensor */ power.off(); }
+```
+
 ## Examples
 The `examples` folder contains ready-to-run sketches:
 - **SensorHubTest** - connectivity check and a basic register read.
 - **BusScan** - lists every device on the I2C bus.
 - **RegisterAccess** - multi-byte values, bit fields, polling, retries and CRC.
+- **DualBusDriver** - one driver function used over I2C and SPI, with debug logging.
+- **OneWireDS18B20** - device search and non-blocking temperature readings.
+- **UARTFrame** - PMS5003 frames with checksum, and an MH-Z19 request.
+- **AnalogThermistor** - NTC thermistor with smoothing and a hysteresis switch.
+- **PulseAndPWM** - pulse counting, frequency, PWM input and PWM output.
+- **DHTRead** - DHT22 powered from a pin, with dew point.
+- **Processing** - filters, calibration, lookup table, change detection and statistics.
 - **I2SMicrophone** - sound level from an I2S microphone (ESP32).
 
 ## API Reference
+The tables below cover `SensorHub` (I2C and I2S). Every other class is documented in its header file, next to each method.
 ### Constructors
 ```cpp
 SensorHub(uint8_t addr);
@@ -267,12 +485,11 @@ A single transaction is limited by the Wire buffer of the board (32 bytes on AVR
 | `SH_ERR_INVALID_ARG` | 7 | An argument was out of range. |
 | `SH_ERR_WRONG_MODE` | 8 | I2C call on an I2S object, or the other way round. |
 | `SH_ERR_I2S` | 9 | The I2S driver reported an error. |
+| `SH_ERR_CHECKSUM` | 10 | The received data failed its checksum. |
 
-## Upgrading from 1.0.x
-- Existing sketches compile unchanged. Write functions now return `bool` instead of `void`.
-- `Wire.begin()` is no longer called in the constructor. It is called by `begin()`, or on the first transaction.
-- `SensorHubTemplates.h` no longer needs to be included separately.
-- I2S is enabled on all ESP32 chips with an I2S peripheral and now reads data.
+## Upgrading
+- **From 1.1.x:** existing sketches compile unchanged. `SensorHub` now derives from `SensorBus`, which adds about 1 KB of flash to the smallest I2C sketches on AVR.
+- **From 1.0.x:** write functions return `bool` instead of `void`. `Wire.begin()` is no longer called in the constructor, it is called by `begin()` or on the first transaction. `SensorHubTemplates.h` no longer needs to be included.
 
 ## License
 This library is open-source and available under the MIT License.

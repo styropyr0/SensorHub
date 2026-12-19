@@ -1,8 +1,8 @@
 {
   "name": "SensorHub",
-  "version": "1.1.0",
-  "description": "Core communication and data processing hub for I2C and I2S sensors: register and bit-field access, error codes, retries, CRC helpers, bus scanning, multiplexer support and I2S microphone input on ESP32.",
-  "keywords": "i2c, i2s, sensor, register, wire, crc, microphone",
+  "version": "1.2.0",
+  "description": "Communication and data processing hub for sensors: one register interface for I2C and SPI, 1-Wire, framed UART, analog, pulse and PWM capture, PWM output, DHT, I2S microphones on ESP32, plus filters, calibration, thresholds and statistics. No heap allocation.",
+  "keywords": "i2c, spi, onewire, uart, adc, pwm, pulse, dht, i2s, sensor, register, filter, calibration",
   "repository": {
     "type": "git",
     "url": "https://github.com/styropyr0/SensorHub.git"
