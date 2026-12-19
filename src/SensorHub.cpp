@@ -423,7 +423,10 @@ bool SensorHub::i2s_begin()
     bool stereo = channel == I2S_CHANNEL_STEREO;
 
 #if SENSORHUB_I2S_NEW_DRIVER
-    i2s_chan_config_t channelConfig = I2S_CHANNEL_DEFAULT_CONFIG((i2s_port_t)i2sPort, I2S_ROLE_MASTER);
+    // The type of the port id differs between core versions, take it from the struct.
+    typedef decltype(i2s_chan_config_t::id) PortId;
+    PortId port = (PortId)i2sPort;
+    i2s_chan_config_t channelConfig = I2S_CHANNEL_DEFAULT_CONFIG(port, I2S_ROLE_MASTER);
     i2s_chan_handle_t rx = nullptr;
     if (i2s_new_channel(&channelConfig, nullptr, &rx) != ESP_OK)
     {
