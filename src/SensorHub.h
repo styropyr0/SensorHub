@@ -3,6 +3,7 @@
 
 #include "Arduino.h"
 #include <Wire.h>
+#include "SensorHubBus.h"
 
 #ifdef __cplusplus
 
@@ -62,24 +63,6 @@
 #endif
 
 /**
- * @brief Result of the most recent operation, see SensorHub::last_error().
- * Values 1 to 5 match the codes returned by Wire.endTransmission().
- */
-enum SensorHubError : uint8_t
-{
-    SH_OK = 0,                ///< Success.
-    SH_ERR_DATA_TOO_LONG = 1, ///< Data does not fit in the Wire transmit buffer.
-    SH_ERR_NACK_ADDR = 2,     ///< No device acknowledged the address.
-    SH_ERR_NACK_DATA = 3,     ///< The device rejected a data byte.
-    SH_ERR_OTHER = 4,         ///< Other bus error.
-    SH_ERR_TIMEOUT = 5,       ///< The bus or the operation timed out.
-    SH_ERR_SHORT_READ = 6,    ///< The device returned fewer bytes than requested.
-    SH_ERR_INVALID_ARG = 7,   ///< An argument was out of range.
-    SH_ERR_WRONG_MODE = 8,    ///< I2C call on an I2S object, or the other way round.
-    SH_ERR_I2S = 9            ///< The I2S driver reported an error.
-};
-
-/**
  * @class SensorHub
  * @brief Core communication and data processing hub for I2C and I2S based sensors.
  *
@@ -89,9 +72,11 @@ enum SensorHubError : uint8_t
  * addresses, command style sensors, CRC checks, bus scanning and I2C multiplexers.
  * On ESP32 chips with an I2S peripheral it can also read I2S microphones.
  *
+ * The class implements SensorBus, so drivers written against SensorBus accept it.
+ *
  * @author Saurav Sajeev
  */
-class SensorHub
+class SensorHub : public SensorBus
 {
 public:
     /**
@@ -192,11 +177,6 @@ public:
      * @param channel The multiplexer channel, 0 to 7.
      */
     void set_i2c_mux(uint8_t muxAddr, uint8_t channel);
-
-    /**
-     * @returns The result of the most recent operation as a SensorHubError.
-     */
-    uint8_t last_error() const;
 
     // ---------------------------------------------------------------- writes
 
@@ -326,7 +306,7 @@ public:
      * @returns True if the read operation was successful, false otherwise.
      */
     template <typename T>
-    bool i2c_read_Xbit_LE(uint8_t reg, T *const data, uint8_t length);
+    bool i2c_read_Xbit_LE(uint8_t reg, T *const data, uint8_t length) { return read_value(reg, data, length, true); }
 
     /**
      * @brief Reads a big-endian multi-bit value from a specified register.
@@ -337,7 +317,7 @@ public:
      * @returns True if the read operation was successful, false otherwise.
      */
     template <typename T>
-    bool i2c_read_Xbit(uint8_t reg, T *const data, uint8_t length);
+    bool i2c_read_Xbit(uint8_t reg, T *const data, uint8_t length) { return read_value(reg, data, length, false); }
 
     // ------------------------------------------------------------ bit fields
 
@@ -347,7 +327,7 @@ public:
      * @param mask The bits to set.
      * @returns True if the operation was successful, false otherwise.
      */
-    bool i2c_set_bits(uint8_t reg, uint8_t mask);
+    bool i2c_set_bits(uint8_t reg, uint8_t mask) { return set_bits(reg, mask); }
 
     /**
      * @brief Clears the bits of a register that are set in the mask.
@@ -355,7 +335,7 @@ public:
      * @param mask The bits to clear.
      * @returns True if the operation was successful, false otherwise.
      */
-    bool i2c_clear_bits(uint8_t reg, uint8_t mask);
+    bool i2c_clear_bits(uint8_t reg, uint8_t mask) { return clear_bits(reg, mask); }
 
     /**
      * @brief Replaces the masked bits of a register, leaving the others unchanged.
@@ -364,7 +344,7 @@ public:
      * @param value The new bits, already shifted into position.
      * @returns True if the operation was successful, false otherwise.
      */
-    bool i2c_update_bits(uint8_t reg, uint8_t mask, uint8_t value);
+    bool i2c_update_bits(uint8_t reg, uint8_t mask, uint8_t value) { return update_bits(reg, mask, value); }
 
     /**
      * @brief Reads the masked bits of a register.
@@ -373,7 +353,7 @@ public:
      * @param value Receives the register value ANDed with the mask.
      * @returns True if the operation was successful, false otherwise.
      */
-    bool i2c_read_bits(uint8_t reg, uint8_t mask, uint8_t *const value);
+    bool i2c_read_bits(uint8_t reg, uint8_t mask, uint8_t *const value) { return read_bits(reg, mask, value); }
 
     /**
      * @brief Polls a register until its masked bits equal a value.
@@ -384,7 +364,10 @@ public:
      * @param pollMs Delay between polls.
      * @returns True once the bits match, false on timeout or bus error.
      */
-    bool i2c_wait_for_bits(uint8_t reg, uint8_t mask, uint8_t value, uint32_t timeoutMs, uint16_t pollMs = 1);
+    bool i2c_wait_for_bits(uint8_t reg, uint8_t mask, uint8_t value, uint32_t timeoutMs, uint16_t pollMs = 1)
+    {
+        return wait_for_bits(reg, mask, value, timeoutMs, pollMs);
+    }
 
     // ------------------------------------------------------------------- bus
 
@@ -409,35 +392,7 @@ public:
      */
     bool startTransmission(uint8_t reg);
 
-    // --------------------------------------------------------------- helpers
-
-    /**
-     * @brief Converts a two's complement value of any width to int32_t.
-     * @param value The raw value.
-     * @param bits The width of the value in bits, e.g. 12 or 20.
-     * @returns The sign-extended value.
-     */
-    static int32_t sign_extend(uint32_t value, uint8_t bits);
-
-    /**
-     * @brief Calculates a CRC-8, MSB first. The defaults match Sensirion sensors.
-     * @param data The bytes to check.
-     * @param length Number of bytes.
-     * @param polynomial The CRC polynomial.
-     * @param init The initial value.
-     * @returns The CRC.
-     */
-    static uint8_t crc8(const uint8_t *data, size_t length, uint8_t polynomial = 0x31, uint8_t init = 0xFF);
-
-    /**
-     * @brief Calculates a CRC-16, MSB first. The defaults are CRC-16/CCITT-FALSE.
-     * @param data The bytes to check.
-     * @param length Number of bytes.
-     * @param polynomial The CRC polynomial.
-     * @param init The initial value.
-     * @returns The CRC.
-     */
-    static uint16_t crc16(const uint8_t *data, size_t length, uint16_t polynomial = 0x1021, uint16_t init = 0xFFFF);
+    // sign_extend(), crc8() and crc16() are inherited from SensorBus.
 
 #if SENSORHUB_HAS_I2S
     // ------------------------------------------------------------------- I2S
@@ -503,6 +458,10 @@ public:
     float i2s_read_rms(size_t count = 256, int32_t *peak = nullptr, uint32_t timeoutMs = 1000);
 #endif
 
+protected:
+    bool busWrite(const uint8_t *prefix, uint8_t prefixLength, const uint8_t *data, uint8_t length) override;
+    bool busRead(const uint8_t *prefix, uint8_t prefixLength, uint8_t *data, uint8_t length) override;
+
 private:
     enum : uint8_t
     {
@@ -514,9 +473,6 @@ private:
     bool writeBytes(const uint8_t *prefix, uint8_t prefixLength, const uint8_t *data, uint8_t length, bool stop);
     bool readBytes(const uint8_t *prefix, uint8_t prefixLength, uint8_t *data, uint8_t length);
 
-    template <typename A>
-    static A assemble(const uint8_t *bytes, uint8_t count, bool littleEndian);
-
     uint8_t mode = 0;
 
     // I2C
@@ -525,7 +481,6 @@ private:
     uint8_t i2cMode = SH_I2C_REPEATED_START;
     uint8_t retries = 0;
     uint8_t muxAddr = 0, muxChannel = 0;
-    uint8_t lastError = SH_OK;
     bool started = false;
 
     // I2S

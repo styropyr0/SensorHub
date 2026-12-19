@@ -127,11 +127,6 @@ void SensorHub::set_i2c_mux(uint8_t muxAddr, uint8_t channel)
     muxChannel = channel & 0x07;
 }
 
-uint8_t SensorHub::last_error() const
-{
-    return lastError;
-}
-
 // ------------------------------------------------------------------ internals
 
 static inline uint8_t wireError(uint8_t code)
@@ -243,68 +238,80 @@ bool SensorHub::readBytes(const uint8_t *prefix, uint8_t prefixLength, uint8_t *
     return false;
 }
 
+bool SensorHub::busWrite(const uint8_t *prefix, uint8_t prefixLength, const uint8_t *data, uint8_t length)
+{
+    return writeBytes(prefix, prefixLength, data, length, true);
+}
+
+bool SensorHub::busRead(const uint8_t *prefix, uint8_t prefixLength, uint8_t *data, uint8_t length)
+{
+    return readBytes(prefix, prefixLength, data, length);
+}
+
 // --------------------------------------------------------------------- writes
 
 bool SensorHub::i2c_execute(uint8_t reg, uint8_t data)
 {
-    return writeBytes(&reg, 1, &data, 1, true);
+    return xferWrite(&reg, 1, &data, 1);
 }
 
 bool SensorHub::i2c_execute_16bit(uint8_t reg, uint16_t data)
 {
     uint8_t bytes[2] = {(uint8_t)(data >> 8), (uint8_t)(data & 0xFF)};
-    return writeBytes(&reg, 1, bytes, 2, true);
+    return xferWrite(&reg, 1, bytes, 2);
 }
 
 bool SensorHub::i2c_execute_16bit_LE(uint8_t reg, uint16_t data)
 {
     uint8_t bytes[2] = {(uint8_t)(data & 0xFF), (uint8_t)(data >> 8)};
-    return writeBytes(&reg, 1, bytes, 2, true);
+    return xferWrite(&reg, 1, bytes, 2);
 }
 
 bool SensorHub::i2c_write(uint8_t reg, const uint8_t *data, uint8_t length)
 {
-    return writeBytes(&reg, 1, data, length, true);
+    return xferWrite(&reg, 1, data, length);
 }
 
 bool SensorHub::i2c_write_reg16(uint16_t reg, const uint8_t *data, uint8_t length)
 {
     uint8_t prefix[2] = {(uint8_t)(reg >> 8), (uint8_t)(reg & 0xFF)};
-    return writeBytes(prefix, 2, data, length, true);
+    return xferWrite(prefix, 2, data, length);
 }
 
 bool SensorHub::i2c_write_raw(const uint8_t *data, uint8_t length, bool stop)
 {
-    return writeBytes(nullptr, 0, data, length, stop);
+    bool ok = writeBytes(nullptr, 0, data, length, stop);
+    logTransfer('W', nullptr, 0, data, length, ok);
+    return ok;
 }
 
 bool SensorHub::i2c_command(uint16_t command)
 {
     uint8_t bytes[2] = {(uint8_t)(command >> 8), (uint8_t)(command & 0xFF)};
-    return writeBytes(nullptr, 0, bytes, 2, true);
+    return xferWrite(nullptr, 0, bytes, 2);
 }
 
 // ---------------------------------------------------------------------- reads
 
 bool SensorHub::i2c_readByte(uint8_t reg, uint8_t *const data, uint8_t length)
 {
-    return readBytes(&reg, 1, data, length);
+    return xferRead(&reg, 1, data, length);
 }
 
 bool SensorHub::i2c_readByte(uint8_t reg, int8_t *const data, uint8_t length)
 {
-    return readBytes(&reg, 1, (uint8_t *)data, length);
+    return xferRead(&reg, 1, (uint8_t *)data, length);
 }
 
 bool SensorHub::i2c_read_reg16(uint16_t reg, uint8_t *const data, uint8_t length)
 {
     uint8_t prefix[2] = {(uint8_t)(reg >> 8), (uint8_t)(reg & 0xFF)};
-    return readBytes(prefix, 2, data, length);
+    return xferRead(prefix, 2, data, length);
 }
 
 bool SensorHub::i2c_read_raw(uint8_t *const data, uint8_t length)
 {
-    return readBytes(nullptr, 0, data, length);
+    return xferRead(nullptr, 0, data, length);
 }
 
 bool SensorHub::i2c_command_read(uint16_t command, uint8_t *const data, uint8_t length, uint16_t delayMs)
@@ -313,7 +320,7 @@ bool SensorHub::i2c_command_read(uint16_t command, uint8_t *const data, uint8_t 
         return false;
     if (delayMs)
         delay(delayMs);
-    return readBytes(nullptr, 0, data, length);
+    return xferRead(nullptr, 0, data, length);
 }
 
 bool SensorHub::i2c_read_chunked(uint8_t reg, uint8_t *const data, uint16_t length, uint8_t chunk)
@@ -332,67 +339,11 @@ bool SensorHub::i2c_read_chunked(uint8_t reg, uint8_t *const data, uint16_t leng
         uint16_t left = length - done;
         uint8_t now = left > chunk ? chunk : (uint8_t)left;
         uint8_t current = (uint8_t)(reg + done);
-        if (!readBytes(&current, 1, data + done, now))
+        if (!xferRead(&current, 1, data + done, now))
             return false;
         done += now;
     }
     return true;
-}
-
-// ----------------------------------------------------------------- bit fields
-
-bool SensorHub::i2c_update_bits(uint8_t reg, uint8_t mask, uint8_t value)
-{
-    uint8_t current;
-    if (!readBytes(&reg, 1, &current, 1))
-        return false;
-    uint8_t updated = (current & ~mask) | (value & mask);
-    if (updated == current)
-        return true;
-    return writeBytes(&reg, 1, &updated, 1, true);
-}
-
-bool SensorHub::i2c_set_bits(uint8_t reg, uint8_t mask)
-{
-    return i2c_update_bits(reg, mask, mask);
-}
-
-bool SensorHub::i2c_clear_bits(uint8_t reg, uint8_t mask)
-{
-    return i2c_update_bits(reg, mask, 0);
-}
-
-bool SensorHub::i2c_read_bits(uint8_t reg, uint8_t mask, uint8_t *const value)
-{
-    uint8_t current;
-    if (value == nullptr)
-    {
-        lastError = SH_ERR_INVALID_ARG;
-        return false;
-    }
-    if (!readBytes(&reg, 1, &current, 1))
-        return false;
-    *value = current & mask;
-    return true;
-}
-
-bool SensorHub::i2c_wait_for_bits(uint8_t reg, uint8_t mask, uint8_t value, uint32_t timeoutMs, uint16_t pollMs)
-{
-    uint32_t start = millis();
-    for (;;)
-    {
-        uint8_t current;
-        if (!readBytes(&reg, 1, &current, 1))
-            return false;
-        if ((current & mask) == (value & mask))
-            return true;
-        if (millis() - start >= timeoutMs)
-        {
-            lastError = SH_ERR_TIMEOUT;
-            return false;
-        }
-        delay(pollMs);
-    }
 }
 
 // ------------------------------------------------------------------------ bus
@@ -429,42 +380,9 @@ uint8_t SensorHub::i2c_scan(uint8_t *found, uint8_t maxCount)
 
 bool SensorHub::startTransmission(uint8_t reg)
 {
-    return writeBytes(&reg, 1, nullptr, 0, i2cMode == SH_I2C_STOP);
-}
-
-// -------------------------------------------------------------------- helpers
-
-int32_t SensorHub::sign_extend(uint32_t value, uint8_t bits)
-{
-    if (bits == 0 || bits >= 32)
-        return (int32_t)value;
-    uint32_t sign = 1UL << (bits - 1);
-    value &= (1UL << bits) - 1;
-    return (int32_t)((value ^ sign) - sign);
-}
-
-uint8_t SensorHub::crc8(const uint8_t *data, size_t length, uint8_t polynomial, uint8_t init)
-{
-    uint8_t crc = init;
-    for (size_t i = 0; i < length; i++)
-    {
-        crc ^= data[i];
-        for (uint8_t bit = 0; bit < 8; bit++)
-            crc = (crc & 0x80) ? (uint8_t)((crc << 1) ^ polynomial) : (uint8_t)(crc << 1);
-    }
-    return crc;
-}
-
-uint16_t SensorHub::crc16(const uint8_t *data, size_t length, uint16_t polynomial, uint16_t init)
-{
-    uint16_t crc = init;
-    for (size_t i = 0; i < length; i++)
-    {
-        crc ^= (uint16_t)data[i] << 8;
-        for (uint8_t bit = 0; bit < 8; bit++)
-            crc = (crc & 0x8000) ? (uint16_t)((crc << 1) ^ polynomial) : (uint16_t)(crc << 1);
-    }
-    return crc;
+    bool ok = writeBytes(&reg, 1, nullptr, 0, i2cMode == SH_I2C_STOP);
+    logTransfer('W', &reg, 1, nullptr, 0, ok);
+    return ok;
 }
 
 // ------------------------------------------------------------------------ I2S
