@@ -1,0 +1,20 @@
+{
+  "name": "SensorHub",
+  "version": "1.1.0",
+  "description": "Core communication and data processing hub for I2C and I2S sensors: register and bit-field access, error codes, retries, CRC helpers, bus scanning, multiplexer support and I2S microphone input on ESP32.",
+  "keywords": "i2c, i2s, sensor, register, wire, crc, microphone",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/styropyr0/SensorHub.git"
+  },
+  "authors": [
+    {
+      "name": "Saurav Sajeev",
+      "maintainer": true
+    }
+  ],
+  "license": "MIT",
+  "frameworks": "arduino",
+  "platforms": "*",
+  "headers": "SensorHub.h"
+}
